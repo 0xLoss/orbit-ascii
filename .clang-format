@@ -1,0 +1,11 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 110
+NamespaceIndentation: None
+FixNamespaceComments: false
+AllowShortFunctionsOnASingleLine: InlineOnly
+PointerAlignment: Left
+SortIncludes: CaseSensitive
+SpacesInLineCommentPrefix:
+  Minimum: 0
+  Maximum: 0

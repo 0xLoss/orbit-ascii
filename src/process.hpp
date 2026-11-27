@@ -1,0 +1,29 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace orbit {
+
+namespace fs = std::filesystem;
+
+class Process {
+  public:
+    Process(const fs::path& program, const std::vector<fs::path>& arguments);
+    ~Process();
+    Process(const Process&) = delete;
+    Process& operator=(const Process&) = delete;
+
+    std::size_t read(std::span<char> buffer);
+    void terminate();
+    int wait();
+
+  private:
+    struct Native;
+    std::unique_ptr<Native> native_;
+    int status_{-1};
+};
+
+}
