@@ -116,8 +116,11 @@ void menuFrame(Canvas& f, Page page, Mode mode, int choice, Text notice) {
     f.text(x, y++, mode == Mode::full ? U"Mode: Full color" : U"Mode: Edges", ice);
     if (!notice.empty())
         message(f, x, y, width, notice, gold);
-    else
+    else {
+        if (home)
+            f.text(x, y++, U"E: Export MP4", ice);
         message(f, x, y, width, home ? U"P: File path   R: Replay intro" : U"Esc: Back", muted);
+    }
 }
 
 }

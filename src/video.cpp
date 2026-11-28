@@ -1,4 +1,5 @@
 #include "video.hpp"
+#include "media.hpp"
 
 #include <array>
 #include <charconv>
@@ -37,10 +38,10 @@ std::vector<fs::path> arguments(const fs::path& file, Size budget) {
             "pipe:1"};
 }
 
-class FrameStream {
+class FrameStream final : public FrameReader {
   public:
     explicit FrameStream(Process& pipe) : pipe_(pipe) {}
-    bool next(Picture& frame) {
+    bool next(Picture& frame) override {
         if (!refill())
             return false;
         if (word() != "P6")
@@ -107,7 +108,9 @@ float luminance(Color c) {
 }
 
 Decoder::Decoder(const fs::path& program, const fs::path& file, Size budget)
-    : process_(program, arguments(file, budget)), worker_(&Decoder::decode, this) {
+    : file_(file), budget_(budget),
+      process_(program.empty() ? nullptr : std::make_unique<Process>(program, arguments(file, budget))),
+      worker_(&Decoder::decode, this) {
 }
 
 Decoder::~Decoder() {
@@ -116,14 +119,24 @@ Decoder::~Decoder() {
         stopping_ = true;
     }
     space_.notify_one();
-    process_.terminate();
+    if (process_)
+        process_->terminate();
     worker_.join();
 }
 
 void Decoder::decode() {
     bool broken = false;
     try {
-        FrameStream stream(process_);
+        std::unique_ptr<FrameReader> stream;
+        if (process_)
+            stream = std::make_unique<FrameStream>(*process_);
+#ifdef _WIN32
+        else
+            stream = windowsReader(file_, budget_);
+#else
+        else
+            throw std::runtime_error("FFmpeg not found");
+#endif
         for (;;) {
             Picture frame;
             {
@@ -136,7 +149,7 @@ void Decoder::decode() {
                     pool_.pop_back();
                 }
             }
-            if (!stream.next(frame))
+            if (!stream->next(frame))
                 break;
             std::lock_guard lock(mutex_);
             ready_.push_back(std::move(frame));
@@ -170,7 +183,7 @@ bool Decoder::failed() {
         if (broken_)
             return true;
     }
-    return process_.wait() != 0;
+    return process_ && process_->wait() != 0;
 }
 
 void VideoRenderer::draw(Canvas& canvas, const Picture& frame, float aspect, Mode mode, int footerRows) {

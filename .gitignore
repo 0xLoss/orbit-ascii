@@ -22,3 +22,9 @@
 !/src/video.hpp
 !/tests/
 !/tests/checks.cpp
+!/images/
+!/images/menu.png
+!/src/export.cpp
+!/src/export.hpp
+!/src/media.hpp
+!/src/windows_media.cpp

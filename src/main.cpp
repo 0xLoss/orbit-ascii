@@ -1,3 +1,4 @@
+#include "export.hpp"
 #include "menu.hpp"
 #include "platform.hpp"
 #include "space.hpp"
@@ -71,6 +72,13 @@ class App {
                 return 0;
             dirty = true;
             notice_ = {};
+            if (page == Page::home && (key == 'e' || key == 'E')) {
+                const auto pick = pickVideo();
+                auto path = pick.result == Pick::unavailable ? term_.readPath() : pick.path;
+                if (!path.empty() && !exportFile(path))
+                    return 0;
+                continue;
+            }
             if (page == Page::home && (key == 'r' || key == 'R')) {
                 if (!intro())
                     return 0;
@@ -145,6 +153,57 @@ class App {
         settings_.set("contour.mode", mode_ == Mode::edges);
     }
 
+    bool exportFile(const fs::path& source) {
+        notice_.clear();
+        bool running = true;
+        try {
+            auto suggested = fs::absolute(source);
+            suggested.replace_extension();
+            suggested += "-ascii.mp4";
+            auto pick = saveVideo(suggested);
+            if (pick.result == Pick::cancelled)
+                return true;
+            bool replace = pick.result == Pick::selected;
+            if (!replace)
+                pick.path = term_.readPath(true);
+            if (pick.path.empty())
+                return true;
+            if (!pick.path.has_extension()) {
+                pick.path += ".mp4";
+                replace = false;
+            }
+            replace = replace && fs::exists(pick.path);
+            auto nextUpdate = Clock::now();
+            const bool saved =
+                exportVideo(ffmpegProgram(), source, pick.path, mode_, replace, [&](std::uint64_t frames) {
+                    const int key = term_.key();
+                    if (key == Key::quit)
+                        running = false;
+                    if (!running || key == Key::escape)
+                        return false;
+                    if (Clock::now() >= nextUpdate) {
+                        nextUpdate = Clock::now() + 120ms;
+                        const auto view = term_.view();
+                        frame_.clear(view.size);
+                        const int y = view.size.h / 2;
+                        frame_.centered(y - 2, U"Exporting ASCII video", ice);
+                        const auto s = std::to_string(frames);
+                        frame_.centered(y, std::u32string(s.begin(), s.end()) + U" frames rendered", frost);
+                        frame_.centered(y + 2, U"MP4 / 30 fps     Esc: Cancel", muted);
+                        term_.present(frame_);
+                    }
+                    return true;
+                });
+            notice_ = saved ? U"MP4 saved." : U"Export cancelled.";
+        } catch (const std::system_error&) {
+            notice_ = U"Could not open the file or write to the chosen folder.";
+        } catch (const std::runtime_error& e) {
+            const std::string text = e.what();
+            notice_.assign(text.begin(), text.end());
+        }
+        return running;
+    }
+
     bool play(const fs::path& path) {
         std::error_code ec;
         if (!fs::is_regular_file(path, ec)) {
@@ -166,6 +225,15 @@ class App {
                     return false;
                 if (k == Key::escape || k == 'q' || k == 'Q')
                     return true;
+                if (k == 'e' || k == 'E') {
+                    if (!exportFile(path))
+                        return false;
+                    if (!notice_.empty())
+                        return true;
+                    deadline = Clock::now() + tick;
+                    dirty = true;
+                    continue;
+                }
                 if (k == ' ' && !picture.pixels.empty()) {
                     paused = !paused;
                     deadline = Clock::now() + tick;
@@ -202,9 +270,9 @@ class App {
                         renderer.draw(frame_, picture, current.aspect, mode_, 1);
                     const Text status = paused ? U"PAUSED" : mode_ == Mode::full ? U"COLOR" : U"EDGES";
                     frame_.text(1, current.size.h - 1, status, ice);
-                    const Text controls = paused ? U"Space: Resume   M: Mode   Esc: Back"
-                                                 : U"Space: Pause   M: Mode   Esc: Back";
-                    if (current.size.w >= 48)
+                    const Text controls = paused ? U"Space: Resume   M: Mode   E: Export   Esc: Back"
+                                                 : U"Space: Pause   M: Mode   E: Export   Esc: Back";
+                    if (current.size.w >= 58)
                         frame_.text(current.size.w - int(controls.size()) - 1, current.size.h - 1, controls,
                                     muted);
                     term_.present(frame_);
@@ -223,23 +291,40 @@ class App {
     Canvas frame_;
     Settings settings_;
     Mode mode_ = settings_.has("contour.mode") ? Mode::edges : Mode::full;
-    Text notice_{};
+    std::u32string notice_;
 };
 
 int launch(const std::vector<fs::path>& args) {
+    constexpr std::string_view usage =
+        "Usage: orbit [--intro] [video]\n       orbit --export [--edges] INPUT OUTPUT.mp4\n";
+    if (!args.empty() && args.front() == "--export") {
+        const bool edges = args.size() > 1 && args[1] == "--edges";
+        if (args.size() != (edges ? 4u : 3u)) {
+            std::cerr << usage;
+            return 2;
+        }
+        try {
+            exportVideo(ffmpegProgram(), args[args.size() - 2], args.back(),
+                        edges ? Mode::edges : Mode::full);
+            std::cout << "MP4 saved.\n";
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "ORBIT: " << e.what() << '\n';
+            return 1;
+        }
+    }
     bool replay = false;
     fs::path file;
     for (const auto& arg : args) {
         if (arg == "--intro")
             replay = true;
         else if (arg == "--help" || arg == "-h") {
-            std::cout << "ORBIT / ASCII CINEMA\nUsage: orbit [--intro] [video]\nRepository: " ORBIT_GITHUB_URL
-                         "\n";
+            std::cout << "ORBIT / ASCII CINEMA\n" << usage << "Repository: " ORBIT_GITHUB_URL "\n";
             return 0;
         } else if (file.empty())
             file = arg;
         else {
-            std::cerr << "Usage: orbit [--intro] [video]\n";
+            std::cerr << usage;
             return 2;
         }
     }

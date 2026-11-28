@@ -2,11 +2,13 @@
 
 #include <cerrno>
 #include <system_error>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -57,11 +59,13 @@ struct Process::Native {
     bool running{};
 };
 
-Process::Process(const fs::path& program, const std::vector<fs::path>& args)
+Process::Process(const fs::path& program, const std::vector<fs::path>& args, PipeMode mode)
     : native_(std::make_unique<Native>()) {
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    Handle writer, null;
-    check(CreatePipe(&native_->pipe.value, &writer.value, &sa, 0));
+    Handle child, null;
+    const bool reading = mode == PipeMode::read;
+    check(CreatePipe(reading ? &native_->pipe.value : &child.value,
+                     reading ? &child.value : &native_->pipe.value, &sa, 0));
     check(SetHandleInformation(native_->pipe.value, HANDLE_FLAG_INHERIT, 0));
     null.value = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                              OPEN_EXISTING, 0, nullptr);
@@ -69,8 +73,8 @@ Process::Process(const fs::path& program, const std::vector<fs::path>& args)
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = writer.value;
-    si.hStdInput = null.value;
+    si.hStdOutput = reading ? child.value : null.value;
+    si.hStdInput = reading ? null.value : child.value;
     si.hStdError = null.value;
     PROCESS_INFORMATION info{};
     auto cmd = quote(program.native());
@@ -94,6 +98,19 @@ std::size_t Process::read(std::span<char> buffer) {
 void Process::terminate() {
     if (native_->running)
         TerminateProcess(native_->process.value, 1);
+}
+void Process::closePipe() {
+    if (native_->pipe.value)
+        CloseHandle(std::exchange(native_->pipe.value, nullptr));
+}
+bool Process::write(std::span<const std::byte> data) {
+    while (!data.empty()) {
+        DWORD n{};
+        if (!WriteFile(native_->pipe.value, data.data(), static_cast<DWORD>(data.size()), &n, nullptr) || !n)
+            return false;
+        data = data.subspan(n);
+    }
+    return true;
 }
 int Process::wait() {
     if (native_->running) {
@@ -136,7 +153,7 @@ struct Process::Native {
     }
 };
 
-Process::Process(const fs::path& program, const std::vector<fs::path>& args)
+Process::Process(const fs::path& program, const std::vector<fs::path>& args, PipeMode mode)
     : native_(std::make_unique<Native>()) {
     std::vector<char*> argv{const_cast<char*>(program.c_str())};
     for (const auto& arg : args)
@@ -148,16 +165,18 @@ Process::Process(const fs::path& program, const std::vector<fs::path>& args)
     if (fcntl(p.fd[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(p.fd[1], F_SETFD, FD_CLOEXEC) < 0)
         check(errno);
     Actions actions;
-    check(posix_spawn_file_actions_adddup2(&actions.value, p.fd[1], STDOUT_FILENO));
+    const bool reading = mode == PipeMode::read;
+    check(posix_spawn_file_actions_adddup2(&actions.value, p.fd[reading ? 1 : 0],
+                                           reading ? STDOUT_FILENO : STDIN_FILENO));
     check(posix_spawn_file_actions_addclose(&actions.value, p.fd[0]));
     check(posix_spawn_file_actions_addclose(&actions.value, p.fd[1]));
-    check(posix_spawn_file_actions_addopen(&actions.value, STDIN_FILENO, "/dev/null", O_RDONLY, 0));
+    check(posix_spawn_file_actions_addopen(&actions.value, reading ? STDIN_FILENO : STDOUT_FILENO,
+                                           "/dev/null", reading ? O_RDONLY : O_WRONLY, 0));
     check(posix_spawn_file_actions_addopen(&actions.value, STDERR_FILENO, "/dev/null", O_WRONLY, 0));
     pid_t pid{};
     check(posix_spawnp(&pid, program.c_str(), &actions.value, nullptr, argv.data(), environ));
     native_->pid = pid;
-    native_->pipe = p.fd[0];
-    p.fd[0] = -1;
+    native_->pipe = std::exchange(p.fd[reading ? 0 : 1], -1);
 }
 
 std::size_t Process::read(std::span<char> buffer) {
@@ -170,6 +189,35 @@ std::size_t Process::read(std::span<char> buffer) {
 void Process::terminate() {
     if (native_->pid > 0)
         kill(native_->pid, SIGKILL);
+}
+void Process::closePipe() {
+    if (native_->pipe >= 0)
+        close(std::exchange(native_->pipe, -1));
+}
+bool Process::write(std::span<const std::byte> data) {
+    sigset_t mask{}, saved{}, pending{};
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &mask, &saved))
+        return false;
+    sigpending(&pending);
+    const bool alreadyPending = sigismember(&pending, SIGPIPE);
+    while (!data.empty()) {
+        const auto n = ::write(native_->pipe, data.data(), data.size());
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            if (errno == EPIPE && !alreadyPending && !sigpending(&pending) &&
+                sigismember(&pending, SIGPIPE)) {
+                int signal{};
+                sigwait(&mask, &signal);
+            }
+            break;
+        }
+        data = data.subspan(static_cast<std::size_t>(n));
+    }
+    pthread_sigmask(SIG_SETMASK, &saved, nullptr);
+    return data.empty();
 }
 int Process::wait() {
     if (native_->pid > 0) {

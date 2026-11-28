@@ -21,7 +21,7 @@ class Terminal {
     View view() const;
     int key();
     void present(const Canvas& frame);
-    std::filesystem::path readPath();
+    std::filesystem::path readPath(bool saving = false);
 
   private:
     void write(std::string_view data) const;

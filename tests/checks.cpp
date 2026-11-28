@@ -1,3 +1,4 @@
+#include "export.hpp"
 #include "space.hpp"
 #include "video.hpp"
 
@@ -127,6 +128,65 @@ void decoderCheck(const fs::path& ffmpeg) {
     require(corrupt.failed(), "Corrupt media was treated as a clean end of stream");
 }
 
+void exportCheck(const fs::path& ffmpeg, bool native) {
+    Temp temp;
+    const auto clip = temp.dir / fs::path(u8"Кадр & test.mp4");
+    Process generate(ffmpeg,
+                     {"-v", "error", "-f", "lavfi", "-i",
+                      "color=red:s=192x108:r=24:d=0.5,drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=blue:t=fill,"
+                      "drawbox=x=iw/3:y=0:w=iw/5:h=ih:color=white:t=fill",
+                      "-c:v", "libx264", "-pix_fmt", "yuv420p", clip});
+    require(generate.wait() == 0, "Could not create H.264 fixture");
+    const auto engine = native ? fs::path{} : ffmpeg;
+    const auto output = temp.dir / fs::path(u8"Фильм & render.mp4");
+    int fullInk = 0;
+    for (auto mode : {Mode::full, Mode::edges}) {
+        require(exportVideo(engine, clip, output, mode, mode == Mode::edges), "Unexpected cancellation");
+        Decoder check(ffmpeg, output, {1280, 720});
+        Picture p;
+        int frames = 0;
+        while (!check.finished()) {
+            if (!check.take(p)) {
+                std::this_thread::sleep_for(2ms);
+                continue;
+            }
+            if (frames++ != 0)
+                continue;
+            require(p.size == Size{1280, 720}, "Export changed the display aspect ratio");
+            int ink = 0, redTop = 0, blueBottom = 0;
+            for (int y = 0; y < p.size.h; ++y)
+                for (int x = 0; x < p.size.w; ++x) {
+                    const auto c = p.pixels[y * p.size.w + x];
+                    ink += std::max({c.r, c.g, c.b}) > 50;
+                    redTop += y < p.size.h / 3 && c.r > c.b + 45;
+                    blueBottom += y > 2 * p.size.h / 3 && c.b > c.r + 45;
+                }
+            if (mode == Mode::full) {
+                fullInk = ink;
+                require(redTop > 10000 && blueBottom > 10000 && ink < p.size.w * p.size.h / 2,
+                        "Colors, orientation or glyph spacing lost");
+            } else
+                require(ink > 300 && ink < fullInk / 3, "Edges export did not isolate boundaries");
+        }
+        require(!check.failed() && frames == 15, "Export lost frames or changed duration");
+    }
+    std::ofstream(output, std::ios::binary | std::ios::trunc) << "keep";
+    require(!exportVideo(engine, clip, output, Mode::full, true, [](auto n) { return n < 1; }),
+            "Cancel was ignored");
+    std::string retained;
+    std::ifstream(output) >> retained;
+    require(retained == "keep", "Cancellation replaced the destination");
+    bool rejected = false;
+    try {
+        exportVideo(engine, clip, clip, Mode::full, true);
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    require(rejected, "Export allowed replacing its source");
+    for (const auto& file : fs::directory_iterator(temp.dir))
+        require(file.path() == clip || file.path() == output, "Export left a partial file");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -135,6 +195,9 @@ int main(int argc, char** argv) {
             visuals();
         else if (argc == 3 && std::string_view(argv[1]) == "decoder")
             decoderCheck(argv[2]);
+        else if (argc == 3 &&
+                 (std::string_view(argv[1]) == "export" || std::string_view(argv[1]) == "native"))
+            exportCheck(argv[2], std::string_view(argv[1]) == "native");
         else
             return 2;
         return 0;

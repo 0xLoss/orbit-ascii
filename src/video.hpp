@@ -27,7 +27,9 @@ class Decoder {
 
   private:
     void decode();
-    Process process_;
+    fs::path file_;
+    Size budget_;
+    std::unique_ptr<Process> process_;
     std::mutex mutex_;
     std::condition_variable space_;
     std::deque<Picture> ready_;

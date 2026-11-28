@@ -11,6 +11,7 @@ struct Selection {
 };
 
 Selection pickVideo();
+Selection saveVideo(const fs::path& suggested);
 fs::path ffmpegProgram();
 fs::path settingsDirectory();
 bool openLink(const char* url);

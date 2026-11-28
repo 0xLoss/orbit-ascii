@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -29,23 +30,32 @@ struct TaskString {
     PWSTR value{};
     ~TaskString() { CoTaskMemFree(value); }
 };
-}
-
-Selection pickVideo() {
+Selection fileDialog(const fs::path& suggested) {
+    const bool save = !suggested.empty();
     Apartment com;
-    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
-    if (FAILED(com.hr) ||
-        FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+    Microsoft::WRL::ComPtr<IFileDialog> dialog;
+    if (FAILED(com.hr) || FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr,
+                                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
         return {Pick::unavailable};
     constexpr COMDLG_FILTERSPEC filters[] = {
         {L"Video files", L"*.mp4;*.mkv;*.mov;*.avi;*.webm;*.m4v;*.mpg;*.mpeg;*.wmv;*.ts;*.gif"},
         {L"All files", L"*.*"}};
     FILEOPENDIALOGOPTIONS options{};
     dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
-    dialog->SetFileTypes(2, filters);
-    dialog->SetTitle(L"Open video");
-    dialog->SetOkButtonLabel(L"Open");
+    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR |
+                       (save ? FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST : FOS_FILEMUSTEXIST));
+    constexpr COMDLG_FILTERSPEC mp4{L"MP4 video", L"*.mp4"};
+    dialog->SetFileTypes(save ? 1 : 2, save ? &mp4 : filters);
+    if (save) {
+        dialog->SetDefaultExtension(L"mp4");
+        dialog->SetFileName(suggested.filename().c_str());
+        Microsoft::WRL::ComPtr<IShellItem> folder;
+        if (SUCCEEDED(
+                SHCreateItemFromParsingName(suggested.parent_path().c_str(), nullptr, IID_PPV_ARGS(&folder))))
+            dialog->SetFolder(folder.Get());
+    }
+    dialog->SetTitle(save ? L"Export ASCII video" : L"Open video");
+    dialog->SetOkButtonLabel(save ? L"Save" : L"Open");
     HWND owner = GetConsoleWindow();
     const auto hr = dialog->Show(IsWindowVisible(owner) ? owner : nullptr);
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED))
@@ -56,6 +66,14 @@ Selection pickVideo() {
         FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path.value)))
         return {Pick::unavailable};
     return {Pick::selected, path.value};
+}
+}
+
+Selection pickVideo() {
+    return fileDialog({});
+}
+Selection saveVideo(const fs::path& suggested) {
+    return fileDialog(suggested);
 }
 
 fs::path settingsDirectory() {
@@ -91,7 +109,20 @@ fs::path ffmpegProgram() {
         if (fs::is_regular_file(local, ec))
             return local;
     }
-    return L"ffmpeg.exe";
+    const DWORD len = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (!len)
+        return {};
+    std::wstring path(len, L'\0');
+    const DWORD got = GetEnvironmentVariableW(L"PATH", path.data(), len);
+    if (!got || got >= len)
+        return {};
+    buf.resize(32768);
+    const DWORD found =
+        SearchPathW(path.c_str(), L"ffmpeg.exe", nullptr, DWORD(buf.size()), buf.data(), nullptr);
+    if (!found || found >= buf.size())
+        return {};
+    buf.resize(found);
+    return buf;
 }
 #else
 namespace {
@@ -132,6 +163,34 @@ Selection pickVideo() {
         auto r = tool == std::string_view("zenity")
                      ? capture(tool, {"--file-selection", "--title=ORBIT / Open video"})
                      : capture(tool, {"--getopenfilename", "."});
+        if (r && r->code == 0 && !r->output.empty())
+            return {Pick::selected, r->output};
+        if (r && r->code == 1)
+            return {Pick::cancelled};
+    }
+#endif
+    return {Pick::unavailable};
+}
+
+Selection saveVideo(const fs::path& suggested) {
+#ifdef __APPLE__
+    const auto r = capture(
+        "/usr/bin/osascript",
+        {"-e", "on run argv", "-e", "try", "-e",
+         "POSIX path of (choose file name with prompt \"Export ASCII video\" default name (item 1 of argv))",
+         "-e", "on error number -128", "-e", "return \"\"", "-e", "end try", "-e", "end run",
+         suggested.filename()});
+    if (r && r->code == 0)
+        return r->output.empty() ? Selection{Pick::cancelled} : Selection{Pick::selected, r->output};
+#else
+    if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY"))
+        return {Pick::unavailable};
+    for (const auto tool : {"zenity", "kdialog"}) {
+        auto r =
+            tool == std::string_view("zenity")
+                ? capture(tool, {"--file-selection", "--save", "--confirm-overwrite",
+                                 "--title=Export ASCII video", "--filename=" + suggested.string()})
+                : capture(tool, {"--title", "Export ASCII video", "--getsavefilename", suggested, "*.mp4"});
         if (r && r->code == 0 && !r->output.empty())
             return {Pick::selected, r->output};
         if (r && r->code == 1)

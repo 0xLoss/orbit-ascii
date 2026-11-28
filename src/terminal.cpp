@@ -264,9 +264,11 @@ void Terminal::present(const Canvas& frame) {
     write(out);
 }
 
-std::filesystem::path Terminal::readPath() {
-    write("\x1b[0;40m\x1b[2J\x1b[H\x1b[?7h\x1b[?25hOpen video\r\n\r\nPaste a file path and press Enter."
-          "\r\nLeave it blank to go back.\r\n\r\n> ");
+std::filesystem::path Terminal::readPath(bool saving) {
+    write("\x1b[0;40m\x1b[2J\x1b[H\x1b[?7h\x1b[?25h");
+    write(saving ? "Export ASCII video\r\n\r\nEnter a new MP4 file path."
+                 : "Open video\r\n\r\nPaste a file path and press Enter.");
+    write("\r\nLeave it blank to go back.\r\n\r\n> ");
 #ifdef _WIN32
     SetConsoleMode(native_->in, (native_->inputMode | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT) &
                                     ~(ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT));
