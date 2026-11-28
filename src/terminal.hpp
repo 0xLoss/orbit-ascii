@@ -12,7 +12,7 @@ struct View {
     Size size;
     float aspect;
 };
-enum Key { none = 0, escape = 27, enter = 13, up = 256, down, quit };
+enum Key { none = 0, escape = 27, enter = 13, up = 256, down, left, right, quit };
 
 class Terminal {
   public:

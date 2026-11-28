@@ -10,6 +10,8 @@
 
 using namespace orbit;
 using namespace std::chrono_literals;
+void checkEffects();
+void checkObservatory();
 
 namespace {
 
@@ -23,19 +25,19 @@ void visuals() {
     canvas.clear({40, 23});
     Picture picture{{48, 48}, std::vector<Color>(48 * 48, {255, 136, 48})};
     VideoRenderer renderer;
-    renderer.draw(canvas, picture, 2.f, Mode::full, 1);
+    renderer.draw(canvas, picture, 2.f, {Mode::full}, 0, 1);
     const auto ink = [&] {
         return std::count_if(canvas.cells().begin(), canvas.cells().end(),
                              [](Cell c) { return c.glyph != ' '; });
     };
     require(ink() == 40 * 20, "Square-pixel image lost its shape or touched the footer");
     canvas.clear(canvas.size());
-    renderer.draw(canvas, picture, 2.f, Mode::edges);
+    renderer.draw(canvas, picture, 2.f, {Mode::edges}, 1);
     require(ink() == 0, "Flat color produced false edges");
     for (int y = 0; y < 48; ++y)
         for (int x = 24; x < 48; ++x)
             picture.pixels[y * 48 + x] = {0, 0, 0};
-    renderer.draw(canvas, picture, 2.f, Mode::edges);
+    renderer.draw(canvas, picture, 2.f, {Mode::edges}, 2);
     require(ink() >= 20 && ink() <= 60, "A vertical edge was lost or filled in");
     for (Cell c : canvas.cells())
         require(c.glyph == ' ' || c.glyph == '|', "Wrong edge orientation");
@@ -141,7 +143,7 @@ void exportCheck(const fs::path& ffmpeg, bool native) {
     const auto output = temp.dir / fs::path(u8"Фильм & render.mp4");
     int fullInk = 0;
     for (auto mode : {Mode::full, Mode::edges}) {
-        require(exportVideo(engine, clip, output, mode, mode == Mode::edges), "Unexpected cancellation");
+        require(exportVideo(engine, clip, output, {mode}, mode == Mode::edges), "Unexpected cancellation");
         Decoder check(ffmpeg, output, {1280, 720});
         Picture p;
         int frames = 0;
@@ -170,15 +172,55 @@ void exportCheck(const fs::path& ffmpeg, bool native) {
         }
         require(!check.failed() && frames == 15, "Export lost frames or changed duration");
     }
+    AsciiFrame frozen;
+    frozen.size = {48, 22};
+    for (int y = 0; y < 22; ++y)
+        for (int x = 0; x < 48; ++x) {
+            const bool subject = x > 16 && x < 29 && y > 4 && y < 18;
+            const Color color = subject ? Color{250, 80, 32} : Color{40, 65, 90};
+            frozen.samples.push_back(color);
+            frozen.cells.push_back({subject ? U'Y' : U'.', color});
+        }
+    require(exportOrbit(engine, clip, output, frozen, 2.f, {24, 0}, true), "Frozen shot was cancelled");
+    {
+        Decoder orbit(ffmpeg, output, {384, 352});
+        Picture frame;
+        int count = 0;
+        double start = 0, middle = 0, last = 0;
+        while (!orbit.finished()) {
+            if (!orbit.take(frame)) {
+                std::this_thread::sleep_for(2ms);
+                continue;
+            }
+            if (count == 0 || count == 30 || count == 59) {
+                int red = 0;
+                double xSum = 0;
+                for (std::size_t i = 0; i < frame.pixels.size(); ++i)
+                    if (frame.pixels[i].r > frame.pixels[i].b + 70) {
+                        ++red;
+                        xSum += i % frame.size.w;
+                    }
+                require(red > 500, "Shape-matched Y glyphs missing from orbit MP4");
+                last = xSum / red;
+                if (!count)
+                    start = last;
+                if (count == 30)
+                    middle = last;
+            }
+            ++count;
+        }
+        require(count == 60 && !orbit.failed() && middle > start + 12 && std::abs(last - start) < 2,
+                "Frozen shot did not make a complete two-second orbit");
+    }
     std::ofstream(output, std::ios::binary | std::ios::trunc) << "keep";
-    require(!exportVideo(engine, clip, output, Mode::full, true, [](auto n) { return n < 1; }),
+    require(!exportVideo(engine, clip, output, {Mode::full}, true, [](auto n) { return n < 1; }),
             "Cancel was ignored");
     std::string retained;
     std::ifstream(output) >> retained;
     require(retained == "keep", "Cancellation replaced the destination");
     bool rejected = false;
     try {
-        exportVideo(engine, clip, clip, Mode::full, true);
+        exportVideo(engine, clip, clip, {Mode::full}, true);
     } catch (const std::runtime_error&) {
         rejected = true;
     }
@@ -193,6 +235,10 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "visuals")
             visuals();
+        else if (argc == 2 && std::string_view(argv[1]) == "effects")
+            checkEffects();
+        else if (argc == 2 && std::string_view(argv[1]) == "observatory")
+            checkObservatory();
         else if (argc == 3 && std::string_view(argv[1]) == "decoder")
             decoderCheck(argv[2]);
         else if (argc == 3 &&

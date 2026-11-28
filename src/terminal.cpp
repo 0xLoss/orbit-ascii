@@ -183,6 +183,10 @@ int Terminal::key() {
             return up;
         case VK_DOWN:
             return down;
+        case VK_LEFT:
+            return left;
+        case VK_RIGHT:
+            return right;
         case VK_ESCAPE:
             return escape;
         case VK_RETURN:
@@ -211,6 +215,10 @@ int Terminal::key() {
                 return up;
             if (end == 'B')
                 return down;
+            if (end == 'C')
+                return right;
+            if (end == 'D')
+                return left;
             return none;
         }
         return escape;

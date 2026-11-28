@@ -1,3 +1,4 @@
+#include "Observatory/observatory.hpp"
 #include "export.hpp"
 #include "menu.hpp"
 #include "platform.hpp"
@@ -63,7 +64,7 @@ class App {
                 dirty = false;
                 nextFrame = now + 83ms;
             }
-            const int key = term_.key(), count = page == Page::home ? 4 : 2;
+            const int key = term_.key(), count = page == Page::home ? homeItemCount : 2;
             if (key == Key::none) {
                 std::this_thread::sleep_until(std::min(nextFrame, Clock::now() + 16ms));
                 continue;
@@ -72,6 +73,11 @@ class App {
                 return 0;
             dirty = true;
             notice_ = {};
+            if (page == Page::home && (key == 's' || key == 'S')) {
+                if (!editEffects())
+                    return 0;
+                continue;
+            }
             if (page == Page::home && (key == 'e' || key == 'E')) {
                 const auto pick = pickVideo();
                 auto path = pick.result == Pick::unavailable ? term_.readPath() : pick.path;
@@ -120,10 +126,14 @@ class App {
                 break;
             }
             case 2:
+                if (!observatory::browse(term_))
+                    return 0;
+                break;
+            case 3:
                 if (!openLink(ORBIT_GITHUB_URL))
                     notice_ = U"Could not open your browser.";
                 break;
-            case 3:
+            case 4:
                 return 0;
             }
         }
@@ -153,13 +163,63 @@ class App {
         settings_.set("contour.mode", mode_ == Mode::edges);
     }
 
-    bool exportFile(const fs::path& source) {
+    bool editEffects() {
+        int choice = 0;
+        const auto start = Clock::now();
+        auto next = start;
+        for (;;) {
+            const auto now = Clock::now();
+            if (now >= next) {
+                const auto view = term_.view();
+                frame_.clear(view.size);
+                drawMenuBackground(frame_, std::chrono::duration<float>(now - start).count(), view.aspect);
+                effectsMenu(frame_, effects_, choice);
+                term_.present(frame_);
+                next = now + 83ms;
+            }
+            const int k = term_.key();
+            if (k == Key::quit)
+                return false;
+            if (k == Key::escape || k == 's' || k == 'S')
+                return true;
+            if (k == Key::none) {
+                std::this_thread::sleep_until(std::min(next, Clock::now() + 16ms));
+                continue;
+            }
+            if (k == Key::up || k == Key::down)
+                choice = (choice + (k == Key::up ? 2 : 1)) % 3;
+            else {
+                if (k >= '1' && k <= '3')
+                    choice = k - '1';
+                else if (k != Key::enter && k != ' ')
+                    continue;
+                switch (choice) {
+                case 0:
+                    effects_.glyphMatch = !effects_.glyphMatch;
+                    settings_.set("glyph-match.off", !effects_.glyphMatch);
+                    break;
+                case 1:
+                    effects_.freezeOrbit = !effects_.freezeOrbit;
+                    settings_.set("freeze-orbit.off", !effects_.freezeOrbit);
+                    break;
+                case 2:
+                    effects_.afterimage = !effects_.afterimage;
+                    settings_.set("afterimage.on", effects_.afterimage);
+                    break;
+                }
+            }
+            next = now;
+        }
+    }
+
+    bool exportFile(const fs::path& source, const AsciiFrame* frozen = nullptr, OrbitPose pose = {},
+                    float aspect = 2.f) {
         notice_.clear();
         bool running = true;
         try {
             auto suggested = fs::absolute(source);
             suggested.replace_extension();
-            suggested += "-ascii.mp4";
+            suggested += frozen ? "-orbit.mp4" : "-ascii.mp4";
             auto pick = saveVideo(suggested);
             if (pick.result == Pick::cancelled)
                 return true;
@@ -174,26 +234,29 @@ class App {
             }
             replace = replace && fs::exists(pick.path);
             auto nextUpdate = Clock::now();
+            const ExportProgress progress = [&](std::uint64_t frames) {
+                const int key = term_.key();
+                if (key == Key::quit)
+                    running = false;
+                if (!running || key == Key::escape)
+                    return false;
+                if (Clock::now() >= nextUpdate) {
+                    nextUpdate = Clock::now() + 120ms;
+                    const auto view = term_.view();
+                    frame_.clear(view.size);
+                    const int y = view.size.h / 2;
+                    frame_.centered(y - 2, frozen ? U"Exporting orbit shot" : U"Exporting ASCII video", ice);
+                    const auto s = std::to_string(frames);
+                    frame_.centered(y, std::u32string(s.begin(), s.end()) + U" frames rendered", frost);
+                    frame_.centered(y + 2, U"MP4 / 30 fps     Esc: Cancel", muted);
+                    term_.present(frame_);
+                }
+                return true;
+            };
+            const auto program = ffmpegProgram();
             const bool saved =
-                exportVideo(ffmpegProgram(), source, pick.path, mode_, replace, [&](std::uint64_t frames) {
-                    const int key = term_.key();
-                    if (key == Key::quit)
-                        running = false;
-                    if (!running || key == Key::escape)
-                        return false;
-                    if (Clock::now() >= nextUpdate) {
-                        nextUpdate = Clock::now() + 120ms;
-                        const auto view = term_.view();
-                        frame_.clear(view.size);
-                        const int y = view.size.h / 2;
-                        frame_.centered(y - 2, U"Exporting ASCII video", ice);
-                        const auto s = std::to_string(frames);
-                        frame_.centered(y, std::u32string(s.begin(), s.end()) + U" frames rendered", frost);
-                        frame_.centered(y + 2, U"MP4 / 30 fps     Esc: Cancel", muted);
-                        term_.present(frame_);
-                    }
-                    return true;
-                });
+                frozen ? exportOrbit(program, source, pick.path, *frozen, aspect, pose, replace, progress)
+                       : exportVideo(program, source, pick.path, {mode_, effects_}, replace, progress);
             notice_ = saved ? U"MP4 saved." : U"Export cancelled.";
         } catch (const std::system_error&) {
             notice_ = U"Could not open the file or write to the chosen folder.";
@@ -212,12 +275,15 @@ class App {
         }
         try {
             const auto view = term_.view();
-            Decoder decoder(ffmpegProgram(), path, {view.size.w * 2, int(view.size.h * view.aspect * 2)});
+            Decoder decoder(ffmpegProgram(), path, {view.size.w * 5, int(view.size.h * view.aspect * 5)});
             VideoRenderer renderer;
             Picture picture;
             constexpr auto tick = std::chrono::nanoseconds(1'000'000'000 / videoRate);
             auto deadline = Clock::now();
             bool paused = false, dirty = true;
+            OrbitPose pose{}, camera{};
+            auto cameraTick = deadline;
+            std::uint64_t frameIndex = 0;
             Size previous{};
             for (;;) {
                 const int k = term_.key();
@@ -225,8 +291,23 @@ class App {
                     return false;
                 if (k == Key::escape || k == 'q' || k == 'Q')
                     return true;
-                if (k == 'e' || k == 'E') {
-                    if (!exportFile(path))
+                if (k == 's' || k == 'S') {
+                    if (!editEffects())
+                        return false;
+                    if (!effects_.freezeOrbit)
+                        camera = pose = {};
+                    deadline = Clock::now() + tick;
+                    dirty = true;
+                    continue;
+                }
+                const bool orbitShot = paused && effects_.freezeOrbit && (k == 'o' || k == 'O');
+                if (k == 'e' || k == 'E' || orbitShot) {
+                    const auto exportView = term_.view();
+                    if (orbitShot) {
+                        frame_.clear(exportView.size);
+                        renderer.draw(frame_, picture, exportView.aspect, {mode_, effects_}, frameIndex, 1);
+                    }
+                    if (!exportFile(path, orbitShot ? &renderer.flat() : nullptr, pose, exportView.aspect))
                         return false;
                     if (!notice_.empty())
                         return true;
@@ -236,23 +317,59 @@ class App {
                 }
                 if (k == ' ' && !picture.pixels.empty()) {
                     paused = !paused;
+                    camera = pose = {};
                     deadline = Clock::now() + tick;
                     dirty = true;
+                }
+                if (paused && effects_.freezeOrbit) {
+                    switch (k) {
+                    case Key::left:
+                        pose.turn(-3, 0);
+                        dirty = true;
+                        break;
+                    case Key::right:
+                        pose.turn(3, 0);
+                        dirty = true;
+                        break;
+                    case Key::up:
+                        pose.turn(0, -3);
+                        dirty = true;
+                        break;
+                    case Key::down:
+                        pose.turn(0, 3);
+                        dirty = true;
+                        break;
+                    case '0':
+                        camera = pose = {};
+                        dirty = true;
+                        break;
+                    default:
+                        break;
+                    }
                 }
                 if (k == 'm' || k == 'M') {
                     selectMode(mode_ == Mode::edges ? Mode::full : Mode::edges);
                     dirty = true;
                 }
                 const auto now = Clock::now();
+                if (now - cameraTick >= tick) {
+                    if (paused && effects_.freezeOrbit &&
+                        camera.easeTo(pose, std::chrono::duration<float>(now - cameraTick).count()))
+                        dirty = true;
+                    cameraTick = now;
+                }
                 if (!paused && now >= deadline) {
                     const bool first = picture.pixels.empty();
                     if (decoder.take(picture)) {
+                        ++frameIndex;
                         if (first)
                             deadline = now;
                         deadline += tick;
                         dirty = true;
-                        while (deadline <= now && decoder.take(picture))
+                        while (deadline <= now && decoder.take(picture)) {
+                            ++frameIndex;
                             deadline += tick;
+                        }
                         if (deadline <= now)
                             deadline = now + tick;
                     } else if (decoder.finished()) {
@@ -267,13 +384,25 @@ class App {
                     if (picture.pixels.empty())
                         frame_.centered(current.size.h / 2, U"Opening video...", ice);
                     else
-                        renderer.draw(frame_, picture, current.aspect, mode_, 1);
-                    const Text status = paused ? U"PAUSED" : mode_ == Mode::full ? U"COLOR" : U"EDGES";
+                        renderer.draw(frame_, picture, current.aspect, {mode_, effects_}, frameIndex, 1,
+                                      camera);
+                    const Text status = pose.tilted()         ? U"ORBIT"
+                                        : paused              ? U"PAUSED"
+                                        : mode_ == Mode::full ? U"COLOR"
+                                                              : U"EDGES";
                     frame_.text(1, current.size.h - 1, status, ice);
-                    const Text controls = paused ? U"Space: Resume   M: Mode   E: Export   Esc: Back"
-                                                 : U"Space: Pause   M: Mode   E: Export   Esc: Back";
-                    if (current.size.w >= 58)
+                    const Text controls =
+                        paused && effects_.freezeOrbit
+                            ? U"Arrows: Turn  0: Center  O: Save orbit  Space: Resume"
+                        : paused ? U"Space: Resume   M: Mode   S: Effects   E: Export   Esc: Back"
+                                 : U"Space: Pause   M: Mode   S: Effects   E: Export   Esc: Back";
+                    if (current.size.w >= int(controls.size()) + 10)
                         frame_.text(current.size.w - int(controls.size()) - 1, current.size.h - 1, controls,
+                                    muted);
+                    else if (current.size.w >= 32)
+                        frame_.text(9, current.size.h - 1,
+                                    paused && effects_.freezeOrbit ? U"Arrows: Turn  O: Save"
+                                                                   : U"S: Effects  E: Export",
                                     muted);
                     term_.present(frame_);
                     previous = current.size;
@@ -291,21 +420,40 @@ class App {
     Canvas frame_;
     Settings settings_;
     Mode mode_ = settings_.has("contour.mode") ? Mode::edges : Mode::full;
+    Effects effects_{!settings_.has("glyph-match.off"), !settings_.has("freeze-orbit.off"),
+                     settings_.has("afterimage.on")};
     std::u32string notice_;
 };
 
 int launch(const std::vector<fs::path>& args) {
+    if (args.size() == 1 && (args.front() == "--version" || args.front() == "-V")) {
+        std::cout << "ORBIT " ORBIT_VERSION "\n";
+        return 0;
+    }
     constexpr std::string_view usage =
-        "Usage: orbit [--intro] [video]\n       orbit --export [--edges] INPUT OUTPUT.mp4\n";
+        "Usage: orbit [--intro] [video]\n       orbit --version\n       orbit --export [--edges] "
+        "[--no-glyph-match] [--afterimage] INPUT OUTPUT.mp4\n";
     if (!args.empty() && args.front() == "--export") {
-        const bool edges = args.size() > 1 && args[1] == "--edges";
-        if (args.size() != (edges ? 4u : 3u)) {
+        RenderStyle style;
+        std::size_t i = 1;
+        for (; i + 2 < args.size(); ++i) {
+            if (args[i] == "--edges")
+                style.mode = Mode::edges;
+            else if (args[i] == "--no-glyph-match")
+                style.effects.glyphMatch = false;
+            else if (args[i] == "--afterimage")
+                style.effects.afterimage = true;
+            else {
+                std::cerr << usage;
+                return 2;
+            }
+        }
+        if (args.size() != i + 2) {
             std::cerr << usage;
             return 2;
         }
         try {
-            exportVideo(ffmpegProgram(), args[args.size() - 2], args.back(),
-                        edges ? Mode::edges : Mode::full);
+            exportVideo(ffmpegProgram(), args[args.size() - 2], args.back(), style);
             std::cout << "MP4 saved.\n";
             return 0;
         } catch (const std::exception& e) {
@@ -319,7 +467,8 @@ int launch(const std::vector<fs::path>& args) {
         if (arg == "--intro")
             replay = true;
         else if (arg == "--help" || arg == "-h") {
-            std::cout << "ORBIT / ASCII CINEMA\n" << usage << "Repository: " ORBIT_GITHUB_URL "\n";
+            std::cout << "ORBIT " ORBIT_VERSION " / ASCII CINEMA\n"
+                      << usage << "Repository: " ORBIT_GITHUB_URL "\n";
             return 0;
         } else if (file.empty())
             file = arg;

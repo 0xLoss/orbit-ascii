@@ -68,7 +68,9 @@ struct Label {
     Text full, compact;
 };
 constexpr std::array items{Label{U"Render mode", U"Mode"}, Label{U"Open video", U"Open"},
-                           Label{U"GitHub", U"GitHub"}, Label{U"Quit", U"Quit"}};
+                           Label{U"Observatory", U"Observatory"}, Label{U"GitHub", U"GitHub"},
+                           Label{U"Quit", U"Quit"}};
+static_assert(items.size() == homeItemCount);
 constexpr std::array modes{Label{U"Full color", U"Color"}, Label{U"Edges", U"Edges"}};
 
 }
@@ -76,13 +78,15 @@ constexpr std::array modes{Label{U"Full color", U"Color"}, Label{U"Edges", U"Edg
 void menuFrame(Canvas& f, Page page, Mode mode, int choice, Text notice) {
     const auto [w, h] = f.size();
     const int x = std::min(9, w / 14);
-    const int width = std::min(std::max(1, w - x - 1), std::clamp(2 * w / 5, 22, 40));
+    const int width =
+        std::min(std::max(1, w - x - 1), std::clamp(2 * w / 5, 22, page == Page::home ? 48 : 40));
     const int logoScale = h >= 28 && width >= 38 ? 2 : int(h >= 16 && width >= 19);
     const int logoHeight = logoScale ? (5 * logoScale + 1) / 2 : 1;
-    const bool home = page == Page::home, pixels = h >= 23 && width >= 29;
-    const int rowHeight = pixels ? 3 : 1, rowGap = pixels ? int(h >= 29) : int(h >= 19);
+    const bool home = page == Page::home, pixels = h >= (home ? 28 : 23) && width >= 29;
+    const int count = home ? int(items.size()) : int(modes.size());
+    const int rowHeight = pixels ? 3 : 1, rowGap = pixels ? int(h >= (home ? 34 : 29)) : int(h >= 19);
     const int headerGap = int(h >= 20);
-    const int height = logoHeight + 2 + headerGap + 4 * rowHeight + 3 * rowGap + 5;
+    const int height = logoHeight + 2 + headerGap + count * rowHeight + (count - 1) * rowGap + 5;
     int y = std::max(0, (h - height) / 2);
     f.scrim(x - 1, y - 1, {width + 1, height + 1});
     if (logoScale)
@@ -94,19 +98,19 @@ void menuFrame(Canvas& f, Page page, Mode mode, int choice, Text notice) {
     constexpr Color divider{62, 91, 109};
     f.rule(x, y++, width, divider);
     y += headerGap;
-    for (int i = 0; i < (home ? 4 : 2); ++i) {
+    for (int i = 0; i < count; ++i) {
         const int mid = y + rowHeight / 2;
         const bool active = i == choice;
         const auto label = home ? items[i] : modes[i];
         const Color color = active ? frost : muted;
         if (active)
             f.put(x, mid, '>', ice);
-        f.put(x + 2, mid, '1' + i, active ? gold : muted);
-        if (pixels) {
-            const int room = width - 5 - (home ? 0 : 2);
+        f.put(x + 2, mid, U'1' + i, active ? gold : muted);
+        const int room = width - 5 - (home ? 0 : 2);
+        if (pixels && pixelWidth(label.compact) <= room) {
             pixelText(f, x + 5, y, pixelWidth(label.full) <= room ? label.full : label.compact, color);
         } else
-            f.text(x + 5, y, label.full, color);
+            f.text(x + 5, mid, label.full, color);
         if (!home && i == int(mode))
             f.put(x + width - 1, mid, '*', gold);
         y += rowHeight + rowGap;
@@ -118,9 +122,39 @@ void menuFrame(Canvas& f, Page page, Mode mode, int choice, Text notice) {
         message(f, x, y, width, notice, gold);
     else {
         if (home)
-            f.text(x, y++, U"E: Export MP4", ice);
+            f.text(x, y++, U"S: Effects   E: Export", ice);
         message(f, x, y, width, home ? U"P: File path   R: Replay intro" : U"Esc: Back", muted);
     }
+}
+
+void effectsMenu(Canvas& f, const Effects& effects, int choice) {
+    const auto [w, h] = f.size();
+    const int x = std::min(9, w / 14), width = std::clamp(w - x - 1, 1, 40), gap = h >= 18 ? 2 : 1;
+    int y = std::max(0, (h - (12 + 3 * gap)) / 2);
+    f.scrim(x - 1, y - 1, {width + 1, 12 + 3 * gap});
+    if (h >= 18 && width >= 23) {
+        pixelText(f, x, y, U"EFFECTS", frost);
+        y += 3;
+    } else
+        f.text(x, y++, U"Effects", frost);
+    f.rule(x, y++, width, {62, 91, 109});
+    constexpr std::array<Text, 3> labels{U"Glyph Match", U"Freeze Orbit", U"Afterimage"};
+    const bool enabled[]{effects.glyphMatch, effects.freezeOrbit, effects.afterimage};
+    for (int i = 0; i < 3; ++i) {
+        if (i == choice)
+            f.put(x, y, '>', ice);
+        f.put(x + 2, y, '1' + i, gold);
+        f.text(x + 4, y, labels[i], i == choice ? frost : muted);
+        f.text(x + std::min(22, std::max(16, width - 3)), y, enabled[i] ? U"ON" : U"OFF",
+               enabled[i] ? ice : muted);
+        y += gap;
+    }
+    f.rule(x, y++, width, {62, 91, 109});
+    f.text(x, y++, U"1-3: Toggle   Esc: Back", muted);
+    constexpr std::array<Text, 3> hints{U"Match strokes to shapes in full color.",
+                                        U"Pause and turn the frame with arrows.",
+                                        U"Leave fading color behind moving objects."};
+    message(f, x, y, width, hints[choice], ice);
 }
 
 }

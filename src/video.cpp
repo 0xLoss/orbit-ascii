@@ -101,10 +101,6 @@ class FrameStream final : public FrameReader {
     std::size_t pos_{}, end_{};
 };
 
-float luminance(Color c) {
-    return (.2126f * c.r + .7152f * c.g + .0722f * c.b);
-}
-
 }
 
 Decoder::Decoder(const fs::path& program, const fs::path& file, Size budget)
@@ -184,54 +180,6 @@ bool Decoder::failed() {
             return true;
     }
     return process_ && process_->wait() != 0;
-}
-
-void VideoRenderer::draw(Canvas& canvas, const Picture& frame, float aspect, Mode mode, int footerRows) {
-    const auto [sw, sh] = frame.size;
-    const auto [cw, ch] = canvas.size();
-    if (!sw || !sh || cw < 1 || ch <= footerRows)
-        return;
-    const float fit = std::min(float(cw) / sw, float(ch - footerRows) * aspect / sh);
-    const int w = std::clamp(int(std::lround(sw * fit)), 1, cw),
-              h = std::clamp(int(std::lround(sh * fit / aspect)), 1, ch - footerRows);
-    const int left = (cw - w) / 2, top = (ch - footerRows - h) / 2;
-    if (mode == Mode::edges) {
-        samples_.resize(w * h);
-        luma_.resize(w * h);
-    }
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            const float u = std::clamp((x + .5f) * sw / w - .5f, 0.f, float(sw - 1));
-            const float v = std::clamp((y + .5f) * sh / h - .5f, 0.f, float(sh - 1));
-            const int x0 = int(u), x1 = std::min(x0 + 1, sw - 1), y0 = int(v), y1 = std::min(y0 + 1, sh - 1);
-            const auto* a = frame.pixels.data() + y0 * sw;
-            const auto* b = frame.pixels.data() + y1 * sw;
-            const Color c = mix(mix(a[x0], a[x1], u - x0), mix(b[x0], b[x1], u - x0), v - y0);
-            const float l = luminance(c);
-            if (mode == Mode::full)
-                canvas.put(left + x, top + y, density(std::sqrt(l / 255.f)), c);
-            else {
-                samples_[y * w + x] = c;
-                luma_[y * w + x] = l;
-            }
-        }
-    if (mode != Mode::edges)
-        return;
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            const int u = std::max(0, x - 1), v = std::min(w - 1, x + 1);
-            const auto* a = luma_.data() + std::max(0, y - 1) * w;
-            const auto* b = luma_.data() + y * w;
-            const auto* c = luma_.data() + std::min(h - 1, y + 1) * w;
-            const float dx = (a[v] - a[u]) + 2 * (b[v] - b[u]) + (c[v] - c[u]);
-            const float dy = ((c[u] - a[u]) + 2 * (c[x] - a[x]) + (c[v] - a[v])) / aspect;
-            const float ax = std::abs(dx), ay = std::abs(dy);
-            if (ax + ay < 74.f)
-                continue;
-            const char glyph = ax > ay * 2.414f ? '|' : ay > ax * 2.414f ? '-' : dx * dy > 0 ? '/' : '\\';
-            const Color color = mix(samples_[y * w + x], frost, .19f + .22f * std::min(1.f, (ax + ay) / 840));
-            canvas.put(left + x, top + y, glyph, color);
-        }
 }
 
 }

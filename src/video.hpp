@@ -1,7 +1,7 @@
 #pragma once
 
-#include "canvas.hpp"
 #include "process.hpp"
+#include "renderer.hpp"
 
 #include <condition_variable>
 #include <deque>
@@ -11,11 +11,6 @@
 namespace orbit {
 
 constexpr int videoRate = 30;
-enum class Mode { full, edges };
-struct Picture {
-    Size size{};
-    std::vector<Color> pixels;
-};
 
 class Decoder {
   public:
@@ -36,15 +31,6 @@ class Decoder {
     std::vector<Picture> pool_;
     bool stopping_{}, ended_{}, broken_{};
     std::thread worker_;
-};
-
-class VideoRenderer {
-  public:
-    void draw(Canvas& canvas, const Picture& frame, float aspect, Mode mode, int footerRows = 0);
-
-  private:
-    std::vector<Color> samples_;
-    std::vector<float> luma_;
 };
 
 }
